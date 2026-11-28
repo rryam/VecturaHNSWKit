@@ -133,7 +133,19 @@ public actor HNSWStorageProvider: IndexedVecturaStorage {
         )
       }
 
-      let snapshot = try loadSnapshot(into: index, snapshotURL: snapshotURL)
+      let snapshot: HNSWIndexSnapshot
+      do {
+        snapshot = try loadSnapshot(into: index, snapshotURL: snapshotURL)
+      } catch {
+        try index.rebuild(documents: store.loadActiveDocuments())
+        return HNSWRecoveryReport(
+          policy: policy,
+          loadedSnapshot: false,
+          rebuiltFromDocuments: true,
+          reason: "Snapshot could not be loaded: \(error)"
+        )
+      }
+
       let documents = try store.loadActiveDocuments()
       let currentRevision = try store.currentDocumentRevision()
       guard snapshot.documentRevision == currentRevision else {

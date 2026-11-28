@@ -198,7 +198,8 @@ try await storage.compactIndex()
 
 The default recovery policy is `.validateSnapshotIfAvailable`. It loads the
 snapshot when possible, checks its SQLite document revision and active document
-IDs, and rebuilds from SQLite if the snapshot is stale.
+IDs, and rebuilds from SQLite if the snapshot is missing, unreadable,
+incompatible, or stale.
 
 ```swift
 let storage = try HNSWStorageProvider(
