@@ -6,7 +6,8 @@ public enum HNSWRecoveryPolicy: Equatable, Sendable {
   /// Load the snapshot if it exists, otherwise rebuild from SQLite documents.
   case loadSnapshotIfAvailable
 
-  /// Load the snapshot if it exists, then rebuild if it does not match active SQLite documents.
+  /// Load and validate the snapshot, rebuilding from SQLite if it is missing,
+  /// unreadable, incompatible, or stale.
   case validateSnapshotIfAvailable
 }
 
