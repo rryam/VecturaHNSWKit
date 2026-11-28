@@ -199,6 +199,76 @@ struct HNSWStorageProviderTests {
     #expect((stats.snapshotBytes ?? 0) > 0)
   }
 
+  @Test("reopen validates persisted embeddings before updating dimension metadata", arguments: [3, 2])
+  func reopenValidatesPersistedDimension(recordedDimension: Int) async throws {
+    let directory = try temporaryDirectory()
+    let storage = try HNSWStorageProvider(directoryURL: directory, dimension: 3)
+    let document = VecturaDocument(text: "apple", embedding: [1, 0, 0])
+    try await storage.saveDocument(document)
+
+    var database: OpaquePointer?
+    let databaseURL = directory.appendingPathComponent("documents.sqlite3")
+    defer { sqlite3_close(database) }
+    try #require(sqlite3_open_v2(databaseURL.path, &database, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+
+    let legacyState = """
+    DROP INDEX IF EXISTS idx_documents_active_embedding_width;
+    UPDATE metadata SET value = '\(recordedDimension)' WHERE key = 'dimension';
+    UPDATE metadata SET value = '-1' WHERE key = 'textIndexRevision';
+    DELETE FROM document_text_index;
+    """
+    try #require(sqlite3_exec(database, legacyState, nil, nil, nil) == SQLITE_OK)
+
+    func metadataValue(_ key: String) throws -> Int {
+      var statement: OpaquePointer?
+      defer { sqlite3_finalize(statement) }
+      let sql = "SELECT value FROM metadata WHERE key = '\(key)'"
+      try #require(sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK)
+      try #require(sqlite3_step(statement) == SQLITE_ROW)
+      return Int(sqlite3_column_int(statement, 0))
+    }
+
+    #expect(throws: HNSWStorageError.invalidDimension(expected: 2, actual: 3)) {
+      try HNSWStorageProvider(directoryURL: directory, dimension: 2)
+    }
+    #expect(try metadataValue("dimension") == recordedDimension)
+    #expect(try metadataValue("textIndexRevision") == -1)
+
+    let reopened = try HNSWStorageProvider(directoryURL: directory, dimension: 3)
+    let loaded = try await reopened.getDocument(id: document.id)
+    let textResults = try await reopened.searchText(query: "apple", topK: 1)
+    #expect(loaded?.embedding == document.embedding)
+    #expect(textResults?.first?.id == document.id)
+    #expect(try metadataValue("dimension") == 3)
+    let revision = try metadataValue("documentRevision")
+    #expect(try metadataValue("textIndexRevision") == revision)
+  }
+
+  @Test("snapshot-only reopen checks every active embedding width", arguments: [
+    ("zeroblob(8)", HNSWStorageError.invalidDimension(expected: 3, actual: 2)),
+    ("zeroblob(13)", HNSWStorageError.sqlite("Persisted embedding must be a BLOB containing whole Float values")),
+    ("'123456789012'", HNSWStorageError.sqlite("Persisted embedding must be a BLOB containing whole Float values")),
+  ])
+  func snapshotReopenRejectsInvalidEmbedding(embedding: String, expectedError: HNSWStorageError) async throws {
+    let directory = try temporaryDirectory()
+    let storage = try HNSWStorageProvider(directoryURL: directory, dimension: 3)
+    let apple = VecturaDocument(text: "apple", embedding: [1, 0, 0])
+    let banana = VecturaDocument(text: "banana", embedding: [0, 1, 0])
+    try await storage.saveDocuments([apple, banana])
+    try await storage.saveIndexSnapshot()
+
+    var database: OpaquePointer?
+    let databaseURL = directory.appendingPathComponent("documents.sqlite3")
+    defer { sqlite3_close(database) }
+    try #require(sqlite3_open_v2(databaseURL.path, &database, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+    let update = "UPDATE documents SET embedding = \(embedding) WHERE id = '\(banana.id.uuidString)'"
+    try #require(sqlite3_exec(database, update, nil, nil, nil) == SQLITE_OK)
+
+    #expect(throws: expectedError) {
+      try HNSWStorageProvider(directoryURL: directory, dimension: 3, recoveryPolicy: .loadSnapshotIfAvailable)
+    }
+  }
+
   @Test("compact rebuilds graph without deleted nodes")
   func compactRebuildsGraphWithoutDeletedNodes() async throws {
     let directory = try temporaryDirectory()
