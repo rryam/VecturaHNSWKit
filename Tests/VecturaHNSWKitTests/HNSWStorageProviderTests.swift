@@ -272,6 +272,66 @@ struct HNSWStorageProviderTests {
     #expect(surfacedRecoveryFailure)
   }
 
+  @Test("default recovery rebuilds an unreadable snapshot")
+  func defaultRecoveryRebuildsUnreadableSnapshot() async throws {
+    let directory = try temporaryDirectory()
+    let config = try HNSWConfig(exactSearchThreshold: 0)
+    let storage = try HNSWStorageProvider(directoryURL: directory, dimension: 3, config: config)
+    let document = VecturaDocument(text: "apple", embedding: [1, 0, 0])
+
+    try await storage.saveDocument(document)
+    try await storage.saveIndexSnapshot()
+    let snapshotURL = await storage.snapshotURL
+    try Data("invalid snapshot".utf8).write(to: snapshotURL, options: .atomic)
+
+    let reopened = try HNSWStorageProvider(directoryURL: directory, dimension: 3, config: config)
+    let report = await reopened.recoveryReport
+    let candidates = try await reopened.searchVectorCandidates(
+      queryEmbedding: [1, 0, 0],
+      topK: 1,
+      prefilterSize: 1
+    )
+
+    #expect(report.loadedSnapshot == false)
+    #expect(report.rebuiltFromDocuments == true)
+    #expect(candidates == [document.id])
+
+    try corruptEmbedding(for: document.id, in: directory, embedding: [1, 0])
+    #expect(throws: HNSWStorageError.invalidDimension(expected: 3, actual: 2)) {
+      try HNSWStorageProvider(directoryURL: directory, dimension: 3, config: config)
+    }
+  }
+
+  @Test("default recovery rebuilds a snapshot with an incompatible graph config")
+  func defaultRecoveryRebuildsIncompatibleSnapshot() async throws {
+    let directory = try temporaryDirectory()
+    let storage = try HNSWStorageProvider(directoryURL: directory, dimension: 3)
+    let document = VecturaDocument(text: "apple", embedding: [1, 0, 0])
+    try await storage.saveDocument(document)
+    try await storage.saveIndexSnapshot()
+
+    let config = try HNSWConfig(m: 8)
+    #expect(throws: HNSWStorageError.invalidConfiguration("HNSW snapshot config does not match storage config")) {
+      try HNSWStorageProvider(
+        directoryURL: directory, dimension: 3, config: config, recoveryPolicy: .loadSnapshotIfAvailable
+      )
+    }
+
+    let reopened = try HNSWStorageProvider(directoryURL: directory, dimension: 3, config: config)
+    let report = await reopened.recoveryReport
+    let candidates = try await reopened.searchDocumentIDs(queryEmbedding: [1, 0, 0], limit: 1)
+
+    #expect(report.loadedSnapshot == false)
+    #expect(report.rebuiltFromDocuments == true)
+    #expect(candidates == [document.id])
+
+    try await reopened.saveIndexSnapshot()
+    let reloaded = try HNSWStorageProvider(
+      directoryURL: directory, dimension: 3, config: config, recoveryPolicy: .loadSnapshotIfAvailable
+    )
+    #expect(await reloaded.recoveryReport.loadedSnapshot)
+  }
+
   @Test("validated recovery rebuilds stale snapshot")
   func validatedRecoveryRebuildsStaleSnapshot() async throws {
     let directory = try temporaryDirectory()
