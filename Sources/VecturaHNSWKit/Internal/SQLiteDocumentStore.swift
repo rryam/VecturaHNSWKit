@@ -24,7 +24,9 @@ final class SQLiteDocumentStore {
 
     try execute("PRAGMA journal_mode=WAL")
     try execute("PRAGMA synchronous=NORMAL")
-    try createSchema()
+    try withTransaction {
+      try createSchema()
+    }
   }
 
   deinit {
@@ -242,6 +244,7 @@ final class SQLiteDocumentStore {
       )
       """
     )
+    try validatePersistedDimension()
     try execute("CREATE INDEX IF NOT EXISTS idx_documents_active ON documents(active)")
     try execute(
       """
@@ -262,12 +265,56 @@ final class SQLiteDocumentStore {
       )
       """
     )
-    try setMetadata(key: "dimension", value: String(dimension))
+    let dimensionValue = String(dimension)
+    if try metadataValue(key: "dimension") != dimensionValue {
+      try setMetadata(key: "dimension", value: dimensionValue)
+    }
     try setMetadataIfMissing(key: "documentRevision", value: "0")
     try setMetadataIfMissing(key: "textIndexRevision", value: "-1")
     if try metadataValue(key: "textIndexRevision") != metadataValue(key: "documentRevision") {
       try rebuildTextIndex()
       try markTextIndexCurrent()
+    }
+  }
+
+  private func validatePersistedDimension() throws {
+    let stride = MemoryLayout<Float>.stride
+    let (expectedBytes, overflow) = dimension.multipliedReportingOverflow(by: stride)
+    guard !overflow else {
+      throw HNSWStorageError.invalidConfiguration("dimension is too large")
+    }
+
+    let embeddingWidth = "CASE typeof(embedding) WHEN 'blob' THEN length(embedding) ELSE -1 END"
+    try execute(
+      """
+      CREATE INDEX IF NOT EXISTS idx_documents_active_embedding_width
+      ON documents (\(embeddingWidth)) WHERE active = 1
+      """
+    )
+    let statement = try prepare(
+      """
+      SELECT \(embeddingWidth) FROM documents INDEXED BY idx_documents_active_embedding_width
+      WHERE active = 1 AND \(embeddingWidth) < ?1
+      UNION ALL
+      SELECT \(embeddingWidth) FROM documents INDEXED BY idx_documents_active_embedding_width
+      WHERE active = 1 AND \(embeddingWidth) > ?1
+      LIMIT 1
+      """
+    )
+    defer { sqlite3_finalize(statement) }
+    sqlite3_bind_int64(statement, 1, Int64(expectedBytes))
+
+    switch sqlite3_step(statement) {
+    case SQLITE_ROW:
+      let actualBytes = Int(sqlite3_column_int64(statement, 0))
+      guard actualBytes >= 0, actualBytes.isMultiple(of: stride) else {
+        throw HNSWStorageError.sqlite("Persisted embedding must be a BLOB containing whole Float values")
+      }
+      throw HNSWStorageError.invalidDimension(expected: dimension, actual: actualBytes / stride)
+    case SQLITE_DONE:
+      return
+    default:
+      throw HNSWStorageError.sqlite(Self.message(from: database))
     }
   }
 
@@ -347,12 +394,9 @@ final class SQLiteDocumentStore {
   }
 
   private func rebuildTextIndex() throws {
-    try withTransaction {
-      try execute("DELETE FROM document_text_index")
-      let documents = try loadActiveDocuments()
-      for document in documents {
-        try insertTextIndexEntry(for: document)
-      }
+    try execute("DELETE FROM document_text_index")
+    for document in try loadActiveDocuments() {
+      try insertTextIndexEntry(for: document)
     }
   }
 
