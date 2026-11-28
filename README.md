@@ -190,6 +190,9 @@ HNSWConfig(
 Documents are stored in SQLite. The HNSW graph can be persisted as a binary
 snapshot.
 
+When reopening a populated store, use the dimension of its active embeddings.
+A dimension mismatch leaves the stored metadata unchanged.
+
 ```swift
 try await storage.saveIndexSnapshot()
 try await storage.rebuildIndex()
