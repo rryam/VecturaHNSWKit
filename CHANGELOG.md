@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.1
+
+- Rebuilds the HNSW graph from SQLite when default startup encounters an
+  unreadable or incompatible snapshot. [#4](https://github.com/rryam/VecturaHNSWKit/pull/4)
+- Validates active embedding widths before updating SQLite dimension metadata.
+  A correct reopen repairs stale metadata left by an earlier mismatch.
+  [#5](https://github.com/rryam/VecturaHNSWKit/pull/5)
+
 ## 1.0.0
 
 - Adds `HNSWStorageProvider`, a SQLite-backed `IndexedVecturaStorage`
